@@ -1,0 +1,11 @@
+apiVersion: v2
+description: Helm chart for ddm-support-service
+home: https://github.com/epam/dsdp-support-service
+appVersion: 0.1.0
+sources:
+  - https://github.com/epam/dsdp-support-service
+maintainers:
+  - name: DEV Team
+name: ddm-support-service
+type: application
+version: 0.1.0

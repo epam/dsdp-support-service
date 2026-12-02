@@ -1,0 +1,105 @@
+# Local environment: the service together with everything it talks to.
+#
+#   mvn clean package -DskipTests && docker compose up --build
+#
+# Service        http://localhost:8080  (Swagger UI: /openapi, remote debug port 5005)
+# Mailpit        http://localhost:8025  (every email the service sends lands here)
+# S3 mock        http://localhost:9090  (path-style, any credentials, bucket `data`)
+# Kafka UI       http://localhost:3030  (audit events, topic audit-events; inbox notifications,
+#                                        topic user-notifications)
+# Keycloak mock  serves the members of any role (kate, john) for the inbox channel
+services:
+  ddm-support-service:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8080:8080"
+      - "5005:5005"
+    environment:
+      SPRING_PROFILES_ACTIVE: local
+      JAVA_OPTS: "-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=*:5005"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      s3mock:
+        condition: service_started
+      kafka:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+      keycloak:
+        condition: service_started
+    networks:
+      - support-network
+
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: contact_us
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./docker-local/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d contact_us"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - support-network
+
+  # S3-compatible storage for the attachments. The bucket `data` is created on start.
+  s3mock:
+    image: adobe/s3mock:5.2.3
+    ports:
+      - "9090:9090"
+    environment:
+      COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS: data
+    networks:
+      - support-network
+
+  # Kafka together with a schema registry (8081), needed by the audit trail.
+  kafka:
+    image: lensesio/fast-data-dev:3.3
+    ports:
+      - "9092:9092"
+      - "8081:8081"
+      - "3030:3030"
+    environment:
+      ADV_HOST: kafka
+      RUNTESTS: "0"
+    healthcheck:
+      test: ["CMD", "bash", "-c", "kafka-topics --bootstrap-server localhost:9092 --list"]
+      interval: 5s
+      timeout: 10s
+      retries: 12
+      start_period: 30s
+    networks:
+      - support-network
+
+  # Stands in for Keycloak: issues a token and lists the members of any role.
+  keycloak:
+    image: python:3.13-alpine
+    command: ["python", "/app/server.py"]
+    volumes:
+      - ./docker-local/keycloak/server.py:/app/server.py:ro
+    networks:
+      - support-network
+
+  mailpit:
+    image: axllent/mailpit:v1.27
+    ports:
+      - "8025:8025"
+      - "1025:1025"
+    networks:
+      - support-network
+
+networks:
+  support-network:
+
+volumes:
+  postgres-data:

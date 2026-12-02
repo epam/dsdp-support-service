@@ -1,0 +1,213 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "ddm-support-service.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ddm-support-service.labels" . | nindent 4 }}
+data:
+  application.yaml: |-
+    server: {{- toYaml .Values.config.server | nindent 6 }}
+
+    platform:
+      logging:
+        aspect:
+          enabled: {{ .Values.config.logging.aspect.enabled }}
+      security:
+        enabled: true
+        whitelist:
+          - /contact-us/submit
+          {{- if eq (default "" .Values.global.deploymentMode) "development" }}
+          - "/actuator/**"
+          - /openapi
+          - /v3/api-docs/**
+          - /swagger-ui/**
+          {{- else }}
+          - "/actuator/health/liveness"
+          - "/actuator/health/readiness"
+          - "/actuator/prometheus"
+          {{- end }}
+
+    # Delivery channel of a support message, see
+    # com.epam.digital.data.platform.supportservice.spi.api.NotificationDispatcher.
+    email:
+      enabled: {{ .Values.email.enabled }}
+      {{- if .Values.email.enabled }}
+      address: ${SMTP_FROM_EMAIL}
+      recipient: {{ required "email.recipient is required when email.enabled=true" .Values.email.recipient | quote }}
+      {{- else }}
+      address: {{ .Values.email.address }}
+      {{- end }}
+
+    inbox:
+      enabled: {{ .Values.inbox.enabled }}
+      {{- if .Values.inbox.enabled }}
+      role: {{ .Values.inbox.role }}
+      template: {{ .Values.inbox.template }}
+      keycloak:
+        realm: {{ .Release.Namespace }}-{{ .Values.inbox.keycloak.realm }}
+        client-id: {{ .Values.inbox.keycloak.clientId }}
+        client-secret: ${INBOX_KEYCLOAK_CLIENT_SECRET}
+
+    keycloak:
+      url: {{ required "keycloak.url is required when inbox.enabled=true" .Values.keycloak.url }}
+      {{- end }}
+
+    # com.epam.digital.data.platform.notification.email.config.MailSenderConfig
+    # (ddm-notification-service-email) reads the sender address from here.
+    notifications:
+      email:
+        address: {{ if .Values.email.enabled }}${SMTP_FROM_EMAIL}{{ else }}{{ .Values.email.address }}{{ end }}
+
+    spring:
+      {{- if .Values.s3.certificateAuthority.private }}
+      ssl:
+        bundle:
+          pem:
+            aws-ceph:
+              truststore:
+                certificate: ${AWS_CA_BUNDLE:}
+      {{- end }}
+      {{- if .Values.email.enabled }}
+      mail:
+        host: ${SMTP_HOST}
+        port: ${SMTP_PORT}
+        username: ${SMTP_USERNAME}
+        password: ${SMTP_PASSWORD}
+        properties:
+          mail:
+            transport:
+              protocol: smtp
+            smtp:
+              auth: {{ .Values.smtp.auth }}
+              {{- if eq .Values.smtp.mode "DEV" }}
+              starttls:
+                enable: false
+              ssl:
+                enable: false
+              {{- else if eq .Values.smtp.mode "STARTTLS" }}
+              starttls:
+                enable: true
+                required: true
+              ssl:
+                enable: false
+              {{- else if eq .Values.smtp.mode "SMTPS" }}
+              ssl:
+                enable: true
+                trust: ${SMTP_HOST}
+              starttls:
+                enable: false
+              {{- else }}
+              {{- fail "smtp.mode must be DEV, STARTTLS or SMTPS" }}
+              {{- end }}
+              connectiontimeout: {{ .Values.smtp.timeout }}
+              timeout: {{ .Values.smtp.timeout }}
+              writetimeout: {{ .Values.smtp.timeout }}
+      {{- end }}
+
+    ceph:
+      http-endpoint: ${S3_HOST}
+      bucket: ${FILE_STORAGE_CEPH_BUCKET_NAME}
+      access-key: ${AWS_ACCESS_KEY_ID}
+      secret-key: ${AWS_SECRET_ACCESS_KEY}
+
+    s3:
+      config:
+        client:
+          protocol: ${S3_TRANSPORT_PROTOCOL}
+        options:
+          pathStyleAccess: true
+
+    support-service:
+      upload:
+        max-file-size-mb: {{ .Values.config.upload.maxFileSizeMb }}
+        allowed-extensions: {{ .Values.config.upload.allowedExtensions }}
+
+    document-metadata:
+      ttl: {{ .Values.config.documentMetadata.ttl }}
+      scheduled:
+        enabled: {{ .Values.config.documentMetadata.scheduled.enabled }}
+        clean-documents:
+          cron: {{ .Values.config.documentMetadata.scheduled.cleanDocuments.cron | quote }}
+          timezone: {{ .Values.config.documentMetadata.scheduled.cleanDocuments.timezone }}
+          batch-size: {{ .Values.config.documentMetadata.scheduled.cleanDocuments.batchSize }}
+
+    data-platform:
+      {{- if .Values.inbox.enabled }}
+      kafka:
+        enabled: true
+        bootstrap: ${KAFKA_BOOTSTRAP_SERVERS}
+        producer:
+          enabled: true
+        topic-properties:
+          creation:
+            num-partitions: {{ .Values.kafka.numPartitions }}
+            replication-factor: {{ .Values.kafka.replicationFactor }}
+        ssl:
+          enabled: {{ .Values.kafka.ssl.enabled }}
+          {{- if .Values.kafka.ssl.enabled }}
+          keystore-certificate: ${KAFKA_USER_KEYSTORE_CERTIFICATE}
+          keystore-key: ${KAFKA_USER_KEYSTORE_KEY}
+          truststore-certificate: ${KAFKA_CLUSTER_TRUSTSTORE}
+          keystore-type: PEM
+          truststore-type: PEM
+          {{- end }}
+        topics:
+          user-notifications: {{ .Values.clusterName }}-{{ .Release.Namespace }}-user-notifications
+      {{- end }}
+      datasource:
+        url: jdbc:postgresql://${DB_HOST}:${DB_PORT}/${DB_NAME}${DB_URL_PROPERTIES:}
+        username: ${DB_USERNAME}
+        password: ${DB_PASSWORD}
+      connection-timeout: {{ .Values.config.datasource.connectionTimeout }}
+      maximum-pool-size: {{ .Values.config.datasource.maxPoolSize }}
+
+    audit:
+      kafka:
+        bootstrap: ${KAFKA_BOOTSTRAP_SERVERS}
+        topic: {{ .Values.clusterName }}-{{ .Release.Namespace }}-audit-events
+        schema-registry:
+          url: {{ required "config.audit.kafka.schemaRegistryUrl is required" .Values.config.audit.kafka.schemaRegistryUrl }}
+          ssl:
+            enabled: {{ .Values.kafka.ssl.enabled }}
+            {{- if .Values.kafka.ssl.enabled }}
+            keystore-certificate: ${SCHEMA_REGISTRY_KEYSTORE_CERTIFICATE}
+            keystore-key: ${SCHEMA_REGISTRY_KEYSTORE_KEY}
+            truststore-certificate: ${SCHEMA_REGISTRY_CLUSTER_TRUSTSTORE}
+            {{- end }}
+        ssl:
+          enabled: {{ .Values.kafka.ssl.enabled }}
+          {{- if .Values.kafka.ssl.enabled }}
+          keystore-certificate: ${KAFKA_USER_KEYSTORE_CERTIFICATE}
+          keystore-key: ${KAFKA_USER_KEYSTORE_KEY}
+          truststore-certificate: ${KAFKA_CLUSTER_TRUSTSTORE}
+          {{- end }}
+
+    management:
+    {{- if eq .Values.global.deploymentMode "development" }}
+      endpoints:
+        web:
+          exposure:
+            include: '*'
+      endpoint:
+        health:
+          show-details: always
+        loggers:
+          access: read-only
+      tracing:
+        sampling:
+          probability: 1.0
+    {{- else }}
+      endpoints:
+        web:
+          exposure:
+            include: 'health, prometheus'
+      endpoint:
+        health:
+          show-details: when-authorized
+        loggers:
+          access: read-only
+      tracing:
+        sampling:
+          probability: {{ .Values.config.tracing.samplingProbability }}
+    {{- end }}

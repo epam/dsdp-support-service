@@ -1,0 +1,23 @@
+{{- if .Values.istio.sidecar.enabled }}
+# The service does not verify the signature of the access token itself, it only reads its claims.
+# The signature and the issuer are verified here, by the Istio sidecar.
+apiVersion: security.istio.io/v1beta1
+kind: RequestAuthentication
+metadata:
+  name: {{ include "ddm-support-service.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ddm-support-service.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "ddm-support-service.selectorLabels" . | nindent 6 }}
+  jwtRules:
+    {{- range .Values.keycloak.realms }}
+    - forwardOriginalToken: true
+      fromHeaders:
+        - name: X-Access-Token
+      issuer: {{ include "ddm-support-service.keycloak.issuer" (dict "root" $ "realm" .) }}
+      jwksUri: {{ include "ddm-support-service.keycloak.jwksUri" (dict "root" $ "realm" .) }}
+    {{- end }}
+{{- end }}

@@ -1,0 +1,61 @@
+email:
+  enabled: true
+  address: support@mock.com
+  recipient: admin@mock.com
+
+inbox:
+  enabled: true
+  role: admin
+  keycloak:
+    realm: officer-portal
+    client-secret: secret
+
+keycloak:
+  url: http://keycloak:8080/auth
+
+notifications:
+  email:
+    address: ${email.address}
+
+data-platform:
+  datasource:
+    url: jdbc:postgresql://postgres:5432/contact_us
+    username: postgres
+    password: postgres
+
+audit:
+  kafka:
+    bootstrap: kafka:9092
+    topic: audit-events
+    schema-registry:
+      url: http://kafka:8081
+      ssl:
+        enabled: false
+    ssl:
+      enabled: false
+
+ceph:
+  http-endpoint: http://s3mock:9090
+  access-key: minioadmin
+  secret-key: minioadmin
+  bucket: data
+
+s3:
+  config:
+    client:
+      protocol: http
+    options:
+      pathStyleAccess: true
+
+spring:
+  mail:
+    host: mailpit
+    port: 1025
+    properties:
+      mail:
+        smtp:
+          auth: false
+
+platform:
+  security:
+    enabled: false

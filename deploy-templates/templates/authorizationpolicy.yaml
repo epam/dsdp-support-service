@@ -1,0 +1,36 @@
+{{- if and .Values.istio.sidecar.enabled .Values.istio.authorizationPolicy.enabled }}
+# Rejects requests that carry no valid access token, except to the public paths.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: {{ include "ddm-support-service.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ddm-support-service.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "ddm-support-service.selectorLabels" . | nindent 6 }}
+  action: DENY
+  rules:
+    - from:
+        - source:
+            notRequestPrincipals:
+              - "*"
+      to:
+        - operation:
+            notPaths:
+              - /contact-us/submit
+              - /health
+              - /health?bundle=true
+              {{- if eq .Values.global.deploymentMode "development" }}
+              - /actuator*
+              - /openapi
+              - /swagger-ui/*
+              - /v3/api-docs*
+              {{- else }}
+              - /actuator/health/liveness
+              - /actuator/health/readiness
+              - /actuator/prometheus
+              {{- end }}
+{{- end }}

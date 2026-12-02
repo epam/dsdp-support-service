@@ -1,0 +1,297 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "ddm-support-service.name" . }}
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    reloader.stakater.com/auto: "true"
+  labels:
+    {{- include "ddm-support-service.labels" . | nindent 4 }}
+spec:
+  {{- if not .Values.autoscaling.hpa.enabled }}
+  replicas: {{ .Values.replicas | default 1 }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "ddm-support-service.selectorLabels" . | nindent 6 }}
+  strategy:
+    type: {{ .Values.global.deploymentStrategy | default "RollingUpdate" }}
+  template:
+    metadata:
+      annotations:
+        {{- if .Values.istio.sidecar.enabled }}
+        sidecar.istio.io/inject: "true"
+        traffic.sidecar.istio.io/excludeOutboundPorts: {{ .Values.extraTrafficExcludeOutboundPorts | squote }}
+        sidecar.istio.io/logLevel: {{ .Values.logLevel | default "info" | lower | quote }}
+        sidecar.istio.io/agentLogLevel: {{ printf "all:%s" (.Values.logLevel | default "info" | lower) | quote }}
+        {{- if .Values.istio.sidecar.requestsLimitsEnabled }}
+          {{- include "ddm-support-service.istioResources" . | nindent 8 }}
+        {{- else }}
+        inject.istio.io/templates: 'sidecar,emptyRequestsLimits'
+        {{- end }}
+        {{- end }}
+        {{- with .Values.podAnnotations }}
+          {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "ddm-support-service.labels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "ddm-support-service.serviceAccountName" . }}
+      {{- if .Values.global.imagePullSecrets }}
+      imagePullSecrets:
+        {{- range .Values.global.imagePullSecrets }}
+        - name: {{ . }}
+        {{- end }}
+      {{- else if .Values.image.pullSecrets }}
+      imagePullSecrets:
+        {{- range .Values.image.pullSecrets }}
+        - name: {{ . }}
+        {{- end }}
+      {{- end }}
+      automountServiceAccountToken: {{ .Values.automountServiceAccountToken | default false }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      schedulerName: {{ .Values.schedulerName }}
+      {{- with .Values.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      dnsPolicy: {{ .Values.dnsPolicy | default "ClusterFirst" }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      initContainers:
+        {{- with .Values.extraInitContainers }}
+        {{- tpl . $ | nindent 8 }}
+        {{- end }}
+      containers:
+        - name: {{ include "ddm-support-service.name" . }}
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}{{ if .Values.image.digest }}@{{ .Values.image.digest }}{{ end }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- with .Values.lifecycleHooks }}
+          lifecycle:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.container.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          env:
+          {{- with .Values.container.extraEnvVars }}
+            {{- tpl . $ | nindent 12 }}
+          {{- end }}
+            {{- if .Values.logLevel }}
+            {{- if has (.Values.logLevel | lower) (list "warn" "error") }}
+            - name: SPRING_MAIN_BANNER_MODE
+              value: 'off'
+            {{- end }}
+            - name: LOGGING_LEVEL_ROOT
+              value: {{ .Values.logLevel | upper | quote }}
+            {{- end }}
+            {{- if .Values.postgres.ssl.enabled }}
+            - name: DB_URL_PROPERTIES
+              value: {{ printf "?sslmode=%s&sslrootcert=%s/%s&sslcert=%s/%s&sslkey=%s/%s" (.Values.postgres.ssl.sslmode | default "require") .Values.postgres.ssl.mountPath .Values.postgres.ssl.caFile .Values.postgres.ssl.mountPath .Values.postgres.ssl.certFile .Values.postgres.ssl.mountPath .Values.postgres.ssl.keyFile | quote }}
+            {{- end }}
+            - name: DB_HOST
+              {{- if .Values.postgres.host }}
+              value: {{ .Values.postgres.host | quote }}
+              {{- else }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.postgres.integrationSecretName }}
+                  key: address
+              {{- end }}
+            - name: DB_PORT
+              {{- if .Values.postgres.port }}
+              value: {{ .Values.postgres.port | squote }}
+              {{- else }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.postgres.integrationSecretName }}
+                  key: port
+              {{- end }}
+            - name: DB_NAME
+              value: {{ include "ddm-support-service.database.name" . }}
+            - name: DB_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.postgres.appSecretName }}
+                  key: contactUsSvcName
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.postgres.appSecretName }}
+                  key: contactUsSvcPass
+            - name: S3_HOST
+              value: {{ .Values.s3.url | quote }}
+            - name: S3_TRANSPORT_PROTOCOL
+              value: {{ (urlParse .Values.s3.url).scheme | quote }}
+            {{- if .Values.s3.certificateAuthority.private }}
+            - name: AWS_CA_BUNDLE
+              value: {{ .Values.s3.certificateAuthority.mountPath }}/ca.crt
+            {{- end }}
+            - name: FILE_STORAGE_CEPH_BUCKET_NAME
+              value: {{ .Values.clusterName }}-{{ .Release.Namespace }}-{{ .Values.s3.bucketName }}
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.s3.credentialsSecretName }}
+                  key: AWS_ACCESS_KEY_ID
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.s3.credentialsSecretName }}
+                  key: AWS_SECRET_ACCESS_KEY
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              value: {{ required "kafka.bootstrapServers is required" .Values.kafka.bootstrapServers | quote }}
+            {{- if .Values.kafka.ssl.enabled }}
+            {{- $kafkaSecret := ternary (include "ddm-support-service.certificate.kafkaSecretName" .) .Values.kafka.secretName .Values.certificate.kafka.enabled }}
+            {{- $registrySecret := ternary (include "ddm-support-service.certificate.kafkaSecretName" .) .Values.kafka.schemaRegistrySecretName .Values.certificate.kafka.enabled }}
+            {{- $certKey := ternary "tls.crt" "user.crt" .Values.certificate.kafka.enabled }}
+            {{- $keyKey := ternary "tls.key" "user.key" .Values.certificate.kafka.enabled }}
+            - name: KAFKA_USER_KEYSTORE_CERTIFICATE
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $kafkaSecret }}
+                  key: {{ $certKey }}
+            - name: KAFKA_USER_KEYSTORE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $kafkaSecret }}
+                  key: {{ $keyKey }}
+            - name: KAFKA_CLUSTER_TRUSTSTORE
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $kafkaSecret }}
+                  key: ca.crt
+            - name: SCHEMA_REGISTRY_KEYSTORE_CERTIFICATE
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $registrySecret }}
+                  key: {{ $certKey }}
+            - name: SCHEMA_REGISTRY_KEYSTORE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $registrySecret }}
+                  key: {{ $keyKey }}
+            - name: SCHEMA_REGISTRY_CLUSTER_TRUSTSTORE
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $registrySecret }}
+                  key: ca.crt
+            {{- end }}
+            {{- if .Values.inbox.enabled }}
+            - name: INBOX_KEYCLOAK_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.inbox.keycloak.secretName }}
+                  key: clientSecret
+            {{- end }}
+            {{- if .Values.email.enabled }}
+            - name: SMTP_FROM_EMAIL
+              value: {{ .Values.email.address }}
+            - name: SMTP_HOST
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.smtp.secretName }}
+                  key: host
+            - name: SMTP_PORT
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.smtp.secretName }}
+                  key: port
+            - name: SMTP_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.smtp.secretName }}
+                  key: username
+            - name: SMTP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.smtp.secretName }}
+                  key: password
+            {{- end }}
+            - name: SPRING_CONFIG_ADDITIONAL_LOCATION
+              value: file:/app/config/main/application.yaml
+            - name: WATCH_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  apiVersion: v1
+                  fieldPath: metadata.namespace
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  apiVersion: v1
+                  fieldPath: metadata.name
+          {{- with .Values.container.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            - name: api
+              containerPort: {{ .Values.container.port }}
+              protocol: TCP
+          {{- with .Values.container.startupProbe }}
+          startupProbe:
+            {{- tpl . $ | nindent 12 }}
+          {{- end }}
+          {{- with .Values.container.livenessProbe }}
+          livenessProbe:
+            {{- tpl . $ | nindent 12 }}
+          {{- end }}
+          {{- with .Values.container.readinessProbe }}
+          readinessProbe:
+            {{- tpl . $ | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            {{- with .Values.container.extraVolumeMounts }}
+              {{- tpl . $ | nindent 12 }}
+            {{- end }}
+            - name: config
+              mountPath: /app/config/main
+            {{- if .Values.postgres.ssl.enabled }}
+            - name: postgres-ssl
+              mountPath: {{ .Values.postgres.ssl.mountPath | quote }}
+              readOnly: true
+            {{- end }}
+            {{- if .Values.s3.certificateAuthority.private }}
+            - name: s3-cert
+              mountPath: {{ .Values.s3.certificateAuthority.mountPath }}
+              readOnly: true
+            {{- end }}
+      volumes:
+        {{- with .Values.container.extraVolumes }}
+          {{- tpl . $ | nindent 8 }}
+        {{- end }}
+        - name: config
+          configMap:
+            name: {{ include "ddm-support-service.name" . }}
+        {{- if .Values.postgres.ssl.enabled }}
+        - name: postgres-ssl
+          secret:
+            secretName: {{ if .Values.certificate.postgres.enabled }}{{ include "ddm-support-service.certificate.postgresSecretName" . }}{{ else }}{{ .Values.postgres.integrationSecretName }}{{ end }}
+            defaultMode: {{ .Values.postgres.ssl.defaultMode }}
+            items:
+              - key: {{ if .Values.certificate.postgres.enabled }}ca.crt{{ else }}cacert{{ end }}
+                path: {{ .Values.postgres.ssl.caFile | quote }}
+              - key: {{ if .Values.certificate.postgres.enabled }}tls.crt{{ else }}cert{{ end }}
+                path: {{ .Values.postgres.ssl.certFile | quote }}
+              - key: {{ if .Values.certificate.postgres.enabled }}key.der{{ else }}key_der{{ end }}
+                path: {{ .Values.postgres.ssl.keyFile | quote }}
+        {{- end }}
+        {{- if .Values.s3.certificateAuthority.private }}
+        - name: s3-cert
+          secret:
+            secretName: {{ .Values.s3.certificateAuthority.secretName }}
+            items:
+              - key: {{ .Values.s3.certificateAuthority.key }}
+                path: ca.crt
+        {{- end }}

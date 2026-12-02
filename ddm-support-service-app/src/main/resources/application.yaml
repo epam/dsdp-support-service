@@ -1,0 +1,158 @@
+email:
+  enabled: ${EMAIL_ENABLED:false}
+  address: ${EMAIL_SENDER_ADDRESS:support@example.com}
+  # the single address every contact request is emailed to; required when email.enabled=true
+  recipient: ${EMAIL_RECIPIENT:}
+
+# Inbox channel (see InboxNotificationDispatcher): puts a plain-text notification into the inbox of
+# every user holding `role`. Off by default; when it runs it goes before the email.
+inbox:
+  enabled: ${INBOX_ENABLED:false}
+  role: ${INBOX_ROLE:admin}
+  # inbox notification template rendered by ddm-notification-service, see README
+  template: ${INBOX_TEMPLATE:ddm-support-service-request}
+  keycloak:
+    realm: ${INBOX_KEYCLOAK_REALM:}
+    client-id: ${INBOX_KEYCLOAK_CLIENT_ID:realm-admin}
+    client-secret: ${INBOX_KEYCLOAK_CLIENT_SECRET:}
+
+# Keycloak the role members are looked up in, used only when inbox.enabled=true
+keycloak:
+  url: ${KEYCLOAK_URL:}
+
+# com.epam.digital.data.platform.notification.email.config.MailSenderConfig (ddm-notification-service-email)
+# reads the sender address from here, independently of our own `email.*` flags above.
+notifications:
+  email:
+    address: ${email.address}
+
+ceph:
+  http-endpoint: ${CEPH_HTTP_ENDPOINT}
+  access-key: ${CEPH_ACCESS_KEY}
+  secret-key: ${CEPH_SECRET_KEY}
+  bucket: ${CEPH_BUCKET_NAME:bucket}
+
+s3:
+  config:
+    client:
+      protocol: https
+    options:
+      pathStyleAccess: true
+
+# com.epam.digital.data.platform.starter.database.config.properties.DatabaseProperties —
+# backs the Postgres-stored document metadata (ddm-file-storage's DocumentMetadataRepository).
+data-platform:
+  # ddm-starter-kafka publishes the inbox notifications to the user-notifications topic of
+  # ddm-notification-service, over the same Kafka as the audit trail; used only with the inbox
+  kafka:
+    enabled: ${inbox.enabled}
+    bootstrap: ${audit.kafka.bootstrap}
+    producer:
+      enabled: ${inbox.enabled}
+    # the topic already exists (ddm-notification-service creates it), these only fill the
+    # settings the starter insists on
+    topic-properties:
+      creation:
+        num-partitions: 1
+        replication-factor: 1
+    ssl:
+      enabled: ${audit.kafka.ssl.enabled}
+    topics:
+      user-notifications: ${USER_NOTIFICATIONS_TOPIC:user-notifications}
+  datasource:
+    url: ${DB_URL}
+    username: ${DB_USERNAME}
+    password: ${DB_PASSWORD}
+
+audit:
+  kafka:
+    bootstrap: ${AUDIT_KAFKA_BOOTSTRAP}
+    topic: ${AUDIT_KAFKA_TOPIC:audit-events}
+    schema-registry:
+      url: ${AUDIT_SCHEMA_REGISTRY_URL}
+      ssl:
+        enabled: ${AUDIT_KAFKA_SSL_ENABLED:true}
+    ssl:
+      enabled: ${AUDIT_KAFKA_SSL_ENABLED:true}
+
+spring:
+  application:
+    name: ddm-support-service
+  servlet:
+    multipart:
+      # attachments are held in memory while the message is delivered, keep them small
+      max-file-size: ${MAX_ATTACHMENT_SIZE:10MB}
+      max-request-size: ${MAX_ATTACHMENT_SIZE:10MB}
+  jpa:
+    hibernate:
+      ddl-auto: none
+
+springdoc:
+  swagger-ui:
+    path: /openapi
+    disable-swagger-default-url: true
+    filter: true
+
+management:
+  tracing:
+    baggage:
+      correlation:
+        enabled: true
+        fields: x-request-id
+      remote-fields: x-request-id, x-access-token
+    export:
+      enabled: true
+    sampling:
+      probability: 1.0
+    propagation:
+      produce: [ "w3c", "b3" ]
+      consume: [ "w3c", "b3" ]
+  opentelemetry:
+    enabled: false
+  endpoints:
+    access:
+      default: none
+    web:
+      exposure:
+        include: "health,prometheus"
+    jmx:
+      exposure:
+        exclude: "*"
+  endpoint:
+    health:
+      access: read-only
+      loggers:
+        access: read-only
+      show-details: never
+      group:
+        liveness:
+          include: livenessState, livenessResponseCheck
+        readiness:
+          include: readinessState
+    prometheus:
+      access: read-only
+  health:
+    livenessstate:
+      enabled: true
+    readinessstate:
+      enabled: true
+    # Kafka is only a transport here (audit trail, inbox notifications), not a readiness condition
+    kafka:
+      enabled: false
+
+platform:
+  logging:
+    aspect:
+      enabled: false
+    primary-url:
+      enabled: true
+  security:
+    enabled: true
+    whitelist:
+      - /contact-us/submit
+      - /openapi
+      - /v3/api-docs/**
+      - /swagger-ui/**
+      - /actuator/health/liveness
+      - /actuator/health/readiness
+      - /actuator/prometheus

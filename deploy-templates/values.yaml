@@ -1,0 +1,221 @@
+nameOverride: ""
+
+# <clusterName>-<namespace> prefixes the Kafka audit topic, the S3 bucket and the database name.
+clusterName: ""
+
+# Client certificates issued by cert-manager for Kafka and PostgreSQL (mutual TLS).
+certificate:
+  kafka:
+    enabled: false
+  postgres:
+    enabled: false
+  issuerName: ""
+
+logLevel: info
+
+extraTrafficExcludeOutboundPorts: ""
+extraInitContainers: ""
+
+config:
+  server:
+    max-http-request-header-size: 32KB
+  logging:
+    aspect:
+      enabled: false
+  platform:
+    whitelist:
+      - /contact-us/submit
+      - /openapi
+      - /v3/api-docs/**
+      - /swagger-ui/**
+  tracing:
+    samplingProbability: 0.1
+  datasource:
+    connectionTimeout: 4000
+    maxPoolSize: 10
+  # Uploaded files that are never sent are removed by a scheduled job after `ttl` days.
+  documentMetadata:
+    ttl: 7
+    scheduled:
+      enabled: true
+      cleanDocuments:
+        cron: "0 0 23 * * *"
+        timezone: UTC
+        batchSize: 150
+  upload:
+    maxFileSizeMb: 10
+    allowedExtensions: pdf, txt, csv, jpg, jpeg, png, gif, bmp, mp4, heic
+  audit:
+    kafka:
+      schemaRegistryUrl: ""  # [REQUIRED] e.g. https://kafka-schema-registry.<namespace>:8081
+
+# Delivery channels of a support message, see NotificationDispatcher in ddm-support-service-api.
+# When both are enabled the inbox notification goes first, then the email.
+#
+# inbox: a plain-text notification (no attachments) for every user holding `role`. It is published
+# to the user-notifications topic of ddm-notification-service, which renders it from the inbox
+# notification template `template`; that template has to be present in the registry regulations
+# (notifications/inbox, see README). The users are looked up in Keycloak, in the realm
+# <namespace>-<keycloak.realm>, by a client with the view-users and query-users roles.
+inbox:
+  enabled: false
+  role: admin
+  template: ddm-support-service-request
+  keycloak:
+    realm: officer-portal
+    clientId: realm-admin
+    secretName: keycloak-client-realm-admin-realm-officer-secret  # secret with `clientSecret`
+
+# email: the message with its attachments to one address.
+email:
+  enabled: false
+  address: support@example.com   # sender (From)
+  recipient: ""                  # [REQUIRED when enabled] the address every contact request is emailed to
+
+serviceMonitor:
+  enabled: false
+  interval: 15s
+  scrapePath: /actuator/prometheus
+
+autoscaling:
+  hpa:
+    enabled: false
+    maxReplicas: 3
+    minReplicas: 1
+
+container:
+  extraEnvVars: ""
+  extraVolumes: ""
+  extraVolumeMounts: ""
+
+  lifecycleHooks: {}
+
+  livenessProbe: |
+    httpGet:
+      path: /actuator/health/liveness
+      port: {{ .Values.container.port }}
+      httpHeaders:
+        - name: X-B3-Sampled
+          value: "0"
+    failureThreshold: 1
+    initialDelaySeconds: 60
+    periodSeconds: 20
+    successThreshold: 1
+    timeoutSeconds: 5
+  port: 8080
+  readinessProbe: |
+    httpGet:
+      path: /actuator/health/readiness
+      port: {{ .Values.container.port }}
+      httpHeaders:
+        - name: X-B3-Sampled
+          value: "0"
+    failureThreshold: 30
+    initialDelaySeconds: 30
+    periodSeconds: 10
+    successThreshold: 1
+    timeoutSeconds: 1
+  resources: {}
+  securityContext:
+    runAsUser: 1001
+  startupProbe: ""
+
+global:
+  deploymentMode: null
+  deploymentStrategy: RollingUpdate
+  imageRegistry:
+  imagePullSecrets: []
+
+image:
+  pullPolicy: IfNotPresent
+  pullSecrets:
+    - regcred
+  repository: ddm-support-service
+  tag: latest
+  digest: ""
+
+istio:
+  sidecar:
+    enabled: true
+    requestsLimitsEnabled: true
+    resources:
+      limits: {}
+      requests: {}
+  # Requests without a valid access token are rejected, except to the public paths.
+  authorizationPolicy:
+    enabled: true
+
+# Access tokens are verified by the Istio sidecar against these Keycloak realms.
+# A realm's issuer is <url>/realms/<namespace>-<realm>.
+keycloak:
+  url: ""  # [REQUIRED when istio.sidecar.enabled or inbox.enabled] e.g. https://keycloak.example.com/auth
+  certificatesEndpoint: /protocol/openid-connect/certs
+  realms:
+    - citizen-portal
+    - officer-portal
+
+# Attachment storage (S3-compatible: Ceph, MinIO). The bucket is <clusterName>-<namespace>-<bucketName>.
+s3:
+  url: http://minio:9000
+  bucketName: support-service-bucket
+  credentialsSecretName: support-service-bucket  # secret with AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY
+  certificateAuthority:
+    private: false
+    secretName: minio-certificates
+    key: cacert
+    mountPath: /etc/x509/s3
+
+# Metadata of uploaded files.
+postgres:
+  database: contact_us
+  databaseOverwrite: ""  # use instead of <clusterName>_<namespace>_<database> if it differs
+  integrationSecretName: postgresql-connection-details  # secret with `address` and `port`
+  appSecretName: postgresql-app-secrets  # secret with `contactUsSvcName` and `contactUsSvcPass`
+  # optional, use instead of the integration secret
+  host: ""
+  port: ""
+  ssl:
+    enabled: false
+    sslmode: require
+    mountPath: /etc/x509/pg
+    defaultMode: 0440
+    caFile: cacert
+    certFile: cert
+    keyFile: key_der
+
+# Kafka for the audit trail and, with inbox.enabled, the inbox notifications.
+kafka:
+  bootstrapServers: ""  # [REQUIRED]
+  secretName: ""  # secret with user.crt, user.key and ca.crt, used when certificate.kafka.enabled=false
+  schemaRegistrySecretName: ""  # same, for the schema registry
+  # only used if the user-notifications topic is missing, normally ddm-notification-service owns it
+  numPartitions: 15
+  replicationFactor: 1
+  ssl:
+    enabled: true
+
+smtp:
+  # only relevant when email.enabled=true
+  secretName: ""  # [REQUIRED when email.enabled] secret holding host/port/username/password
+  mode: STARTTLS  # DEV (no encryption), STARTTLS (usually port 587) or SMTPS (TLS from the start, usually port 465)
+  auth: true
+  timeout: 15000  # connection, read and write timeout, ms
+
+replicas: 1
+
+service:
+  port: 8080
+  type: ClusterIP
+
+serviceAccount:
+  create: true
+  name: ""
+
+automountServiceAccountToken: false
+terminationGracePeriodSeconds: 30
+schedulerName: default-scheduler
+dnsPolicy: ClusterFirst
+podAnnotations: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
